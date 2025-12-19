@@ -1,0 +1,6 @@
+[core]
+    analytics = false
+    remote = storage
+    autostage = true
+['remote "storage"']
+    url = ssh://tadata@cluster61.inr.ac.ru:/home3/tadata/dvc/aniso-auger-analysis/
