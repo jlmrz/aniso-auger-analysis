@@ -11,6 +11,7 @@ requires-python = "==3.13.7"
 # Keep evaluation dependency constraints aligned with ml_cr_aniso/pyproject.toml.
 dependencies = [
     "tensorflow~=2.20",
+    "torch~=2.8.0",
     "numpy~=2.3.3",
     "astropy~=7.1",
     "healpy==1.18.1",
