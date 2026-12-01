@@ -5,8 +5,8 @@
 **Settings** live in
 `config/point_flux_constraints.yaml`.
 
-For an interactive walkthrough of observed scores, isotropy tests, and constraint
-plots, open [jupyter/multiple_sources.ipynb](jupyter/multiple_sources.ipynb).
+For a walkthrough of observed scores, isotropy tests, and constraint
+plots, see [jupyter/multiple_sources.ipynb](jupyter/multiple_sources.ipynb).
 
 Project requires Python 3.13, matching ml-cr-aniso. Create an isolated
 environment and install the dependencies:
@@ -15,7 +15,10 @@ environment and install the dependencies:
 python -m pip install -e .
 ```
 
-Load data with dvc.
+Load data:
+```bash
+dvc pull -r storage data.dvc results.dvc
+```
 
 #### Check data files
 
