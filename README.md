@@ -15,6 +15,8 @@ environment and install the dependencies:
 python -m pip install -e .
 ```
 
+Load data with dvc.
+
 #### Check data files
 
 First check the catalog, configuration, spectra, and requested source-bank paths:
