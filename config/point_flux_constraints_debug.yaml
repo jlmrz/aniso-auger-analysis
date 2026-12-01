@@ -1,0 +1,56 @@
+# Small real-data smoke run; these simulation counts are not for scientific limits.
+defaults:
+  - point_flux_constraints
+  - _self_
+
+model_run: kstt-jf-auger-sc1-emin32
+check_only: false
+result_dir: results/debug/${model_run}
+run_stamp: null
+retry_failed_bounds_from: null
+n_isotropic: 128
+simulation_batch_size: 8
+prediction_batch_size: 1
+
+procedure_defaults:
+  magnetic_fields: [kstt]
+  spectrum_scenario: auger_scenario1
+  turbulence_seeds: [97842539]
+  sources: [CenA]
+  mc_seeds: [67108864]
+  confidences: [0.8]
+  n_source: 16
+  fraction_min: 0.001         # Make maximum search evaluate a nonzero source count.
+  fraction_max: 0.25
+  initial_upper: 0.25
+  adaptive: false
+
+procedures:
+  holm:
+    enabled: false
+  holm_scenario2:
+    enabled: false
+  jf_minimum:
+    enabled: false
+  scenario2_minimum:
+    enabled: false
+  scenario2_maximum:
+    enabled: false
+
+  # Holm may skip the minimum search if CenA is not significant.
+  baseline_minimum:
+    enabled: true
+    magnetic_fields: [kstt]
+    turbulence_seeds: [97842539]
+    n_source: 16
+    confidences: [0.8]
+
+  # Override the production maximum's explicit, larger budgets and search cap.
+  baseline_maximum:
+    enabled: true
+    magnetic_fields: [kstt]
+    turbulence_seeds: [97842539]
+    n_source: 16
+    confidences: [0.8]
+    fraction_max: 0.25
+    initial_upper: 0.25

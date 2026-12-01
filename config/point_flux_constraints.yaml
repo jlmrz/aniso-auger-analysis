@@ -1,0 +1,95 @@
+# Hydra manages configuration; Python redirects output to each run folder/run.log
+defaults:
+  - override hydra/job_logging: stdout
+  - override hydra/hydra_logging: disabled
+  - _self_
+
+hydra:
+  job_logging:
+    formatters:
+      simple:
+        format: '%(asctime)s %(levelname)s %(message)s'
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false
+
+check_only: false
+
+# Model folder inside the repository's results directory (model filename is discovered)
+model_run: kstt-jf-auger-sc1-emin32
+
+# Paths below are relative to the repository root
+observed_path: data/AugerApJS2022_Yr_JD_UTC_Th_Ph_RA_Dec_E_Expo.dat
+data_dir: data
+result_dir: results/${model_run} # Each invocation creates a timestamped run
+run_stamp: null  # Automatic UTC timestamp
+
+# Previous timestamped analysis folder, or null for a fresh run. Retry only rows
+# censored by a search bound, with expanded fraction_min/fraction_max below.
+# Successful/non-significant/missing-sample rows are not recomputed.
+retry_failed_bounds_from: null
+
+source_sample_suffix: ''
+n_isotropic: 50000 
+isotropic_seed: 67108864
+simulation_batch_size: 250
+prediction_batch_size: 32
+plus_one_pvalues: true
+min_tail_count: 10
+interval_coverages: [0.68, 0.95]
+
+procedure_defaults:
+  magnetic_fields: null       # Use all fields in the model's training config.
+  spectrum_scenario: null     # Use the training spectrum.
+  turbulence_seeds: null      # Discover all seeds; or e.g. [12345678, 87654321].
+  sources: null               # All model sources; Holm always tests the full family.
+  mc_seeds: [67108864]
+  confidences: [0.97725, 0.99865]  # One-sided 2σ and 3σ conventions.
+
+  # The 50,000 maps gives about 11.25 expected tail samples at the strictest configured 3σ threshold.
+  n_source: 50000             # Number of simulated maps per source fraction.
+
+  fraction_min: 0.0
+  fraction_max: 0.10
+  adaptive: true
+  warm_factor: 5.0
+  warm_margin: 0.005
+  expansion_factor: 2.0
+
+# Every entry can override any default above. Disable unneeded estimates
+procedures:
+  holm:
+    enabled: true
+    kind: holm         
+
+  baseline_minimum:
+    enabled: true
+    kind: minimum
+    magnetic_fields: [kstt]
+    turbulence_seeds: null  # if null uses all seeds available in the directory. otherwise usage is e.g. [87654321, 97842539]
+  
+  jf_minimum:
+    enabled: true
+    kind: minimum
+    magnetic_fields: [jf]
+    turbulence_seeds: null  
+  
+  scenario2_minimum:
+    enabled: true
+    kind: minimum
+    magnetic_fields: [kstt]
+    spectrum_scenario: auger_scenario2
+    turbulence_seeds: null
+  
+  baseline_maximum:
+    enabled: true
+    kind: maximum            # Individual bounds; no Holm filter or adjustment.
+    # turbulence_seeds: [87654321] # define if limited 
+    confidences: [0.99865]
+    n_source: 50000
+    fraction_max: 1.0
+    initial_upper: 0.25
+    warm_factor: 2.0
+    warm_margin: 0.01
