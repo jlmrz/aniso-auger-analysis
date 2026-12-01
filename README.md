@@ -12,16 +12,18 @@ Project requires Python 3.13, matching ml-cr-aniso. Create an isolated
 environment and install the dependencies:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
 python -m pip install -e .
 ```
+
+#### Check data files
 
 First check the catalog, configuration, spectra, and requested source-bank paths:
 
 ```bash
 python src/point_flux_constraints.py check_only=true
 ```
+
+#### Check the procedure is running
 
 Run testing on one source, one turbulence seed, 128 isotropic maps,
  and 16 source maps per fraction. Check `results/debug/<model_run>/<timestamp>/run.log` 
@@ -177,7 +179,6 @@ An `ok` limit means the search found a crossing.
 `not_significant` means the
 minimum procedure did not reject isotropy for that source.
 
-Bound-failure statuses
-indicate the search interval did not bracket the crossing. `trace_nonmonotone`
+`trace_nonmonotone`
 flags increases among evaluated objective values; a false flag does not prove
 monotonicity between those points.
