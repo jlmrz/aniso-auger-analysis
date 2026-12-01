@@ -8,9 +8,6 @@
 For an interactive walkthrough of observed scores, isotropy tests, and constraint
 plots, open [jupyter/multiple_sources.ipynb](jupyter/multiple_sources.ipynb).
 
-The selected `results/<model_run>/` directory must contain exactly one full `.h5`
-model and its adjacent `.h5.yaml` training configuration.
-
 Project requires Python 3.13, matching ml-cr-aniso. Create an isolated
 environment and install the dependencies:
 
@@ -34,7 +31,8 @@ Run testing on one source, one turbulence seed, 128 isotropic maps,
 python src/point_flux_constraints.py --config-name point_flux_constraints_debug
 ```
 
-A passing input check does not verify model loading or inference compatibility.
+### The main run
+
 To run evaluation after checking the inputs:
 
 ```bash
@@ -44,7 +42,7 @@ python src/point_flux_constraints.py
 Each invocation creates a new output directory and redirects Python and native
 output to `run.log` inside it. Existing run directories are never overwritten.
 
-### The main run and input parameters 
+## Input parameters 
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
@@ -58,7 +56,7 @@ output to `run.log` inside it. Existing run directories are never overwritten.
 | `retry_failed_bounds_from` | `null` | Previous analysis run to retry after expanding a failed search bound; see the retry example below. |
 
 
-### Procedure parameters
+## Procedure parameters
 
 `procedures.<name>.enabled` selects which procedures run, and `kind` selects the
 calculation:
@@ -74,7 +72,7 @@ The supplied configuration enables all five named procedures: `holm`,
 `auger_scenario2`), and `baseline_maximum`. The maximum procedure inherits the
 model's training magnetic fields, so its name does not restrict it to `kstt`.
 
-### The simulation and numerical parameters
+## The simulation and numerical parameters
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
@@ -183,30 +181,3 @@ Bound-failure statuses
 indicate the search interval did not bracket the crossing. `trace_nonmonotone`
 flags increases among evaluated objective values; a false flag does not prove
 monotonicity between those points.
-
-For a small real-data smoke run, use the debug configuration:
-
-```bash
-python src/point_flux_constraints.py --config-name point_flux_constraints_debug check_only=true
-python src/point_flux_constraints.py --config-name point_flux_constraints_debug
-```
-
-It selects CenA, `kstt`, one turbulence seed, one Monte Carlo seed, and confidence
-`0.8`, using 128 isotropic maps and 16 source maps per evaluated fraction. Outputs
-go under `results/debug/`. A positive `fraction_min` ensures the maximum search
-evaluates source-containing maps. The minimum can still be skipped by Holm, and
-either search can stop at a bound. These settings test execution, not scientific
-precision or successful convergence.
-
-To guarantee exactly one bisection step for each kind of constraint, run the
-deterministic workflow smoke tests:
-
-```bash
-python -m pytest -q tests/test_point_flux_workflow.py -k one_bisection_step
-```
-
-These tests use fake predictions with a known crossing and check that both
-searches evaluate the lower endpoint, upper endpoint, and one midpoint. They do
-not require TensorFlow; the real-data smoke run checks model and generator
-compatibility separately.
- 
