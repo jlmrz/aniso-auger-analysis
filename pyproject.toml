@@ -1,0 +1,27 @@
+[build-system]
+build-backend = "setuptools.build_meta"
+requires = ["setuptools"]
+
+[project]
+name = "aniso-auger-analysis"
+version = "0.1.0"
+description = "Evaluation of ultra-high-energy cosmic-ray source flux constraints"
+readme = "README.md"
+requires-python = "==3.13.7"
+# Keep evaluation dependency constraints aligned with ml_cr_aniso/pyproject.toml.
+dependencies = [
+    "tensorflow~=2.20",
+    "numpy~=2.3.3",
+    "astropy~=7.1",
+    "healpy==1.18.1",
+    "matplotlib~=3.10.6",
+    "SciencePlots~=2.2.0",
+    "pandas~=2.3.2",
+    "tqdm",
+    "omegaconf~=2.3.0",
+    "hydra-core~=1.3.2",
+]
+
+[tool.setuptools]
+# Install dependencies; run the analysis scripts from the repository checkout.
+packages = []
