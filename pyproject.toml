@@ -13,6 +13,7 @@ dependencies = [
     "tensorflow~=2.20",
     "torch~=2.8.0",
     "numpy~=2.3.3",
+    "scipy>=1.16",
     "astropy~=7.1",
     "healpy==1.18.1",
     "matplotlib~=3.10.6",

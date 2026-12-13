@@ -1,0 +1,24 @@
+defaults:
+  - point_flux_constraints
+  - _self_
+
+result_dir: results/weekly-validation/holm
+n_isotropic: 50000
+jit_compile: false  # TensorFlow 2.22 XLA compilation failed on the validation host's RTX 3090.
+
+procedures:
+  holm:
+    enabled: true
+    spectrum_scenario: auger_scenario1
+  holm_scenario2:
+    enabled: true
+    kind: holm
+    spectrum_scenario: auger_scenario2
+  baseline_minimum:
+    enabled: false
+  jf_minimum:
+    enabled: false
+  scenario2_minimum:
+    enabled: false
+  baseline_maximum:
+    enabled: false

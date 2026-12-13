@@ -246,8 +246,11 @@ class Analysis:
         self.model = tf.keras.models.load_model(
             self.s['model_path'], custom_objects=custom_objects, compile=False,
             safe_mode=False)
+        if self.s.get('jit_compile') is not None:
+            self.model.jit_compile = self.s['jit_compile']
         
         LOG.info('TensorFlow %s; GPUs: %s', tf.__version__, tf.config.list_physical_devices('GPU'))
+        LOG.info('Keras jit_compile: %s', self.model.jit_compile)
 
         if self.s.get('retry_failed_bounds_from'):
             previous = Path(self.s['retry_failed_bounds_from'])

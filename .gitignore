@@ -1,2 +1,8 @@
 /data
 /results
+/doc/
+/docs/
+/paper/
+/papers/
+/AGENTS.md
+__pycache__/

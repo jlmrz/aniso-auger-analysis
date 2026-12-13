@@ -36,6 +36,7 @@ n_isotropic: 50000
 isotropic_seed: 67108864
 simulation_batch_size: 250
 prediction_batch_size: 32
+jit_compile: null  # Preserve the saved model's setting unless explicitly overridden.
 plus_one_pvalues: true
 min_tail_count: 10
 interval_coverages: [0.68, 0.95]
