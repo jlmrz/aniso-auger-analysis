@@ -20,6 +20,43 @@ Load data:
 dvc pull -r storage data.dvc results.dvc
 ```
 
+### Reproduce the unified limits table
+
+From the project root, regenerate the final table and figures on a CPU:
+
+```bash
+python src/unified_report.py --replay --out results/replay-unified
+```
+
+Use a new output directory. Replay reads the archived score arrays, verifies
+their checksums, recomputes the tail counts, and compares the generated
+`grid_points.csv` and `limits.csv` byte for byte with the archived tables.
+It also writes `limits-table.tex`, diagnostic figures, and an audit report.
+
+The DVC snapshot includes the unified run and the supporting validation runs.
+The published overview figure uses English labels. Its checksum is recorded in
+`release_artifacts.json`, and the original run checksums are recorded in
+`final_checks.json`.
+
+To check the earlier weekly validation tables:
+
+```bash
+python src/audit_weekly_validation.py
+python src/render_weekly_validation_tables.py
+```
+
+For a fresh unified simulation, use a new run directory and two GPUs:
+
+```bash
+export AUGER_UNIFIED_OUT="$PWD/results/weekly-validation/unified-new"
+python src/unified_limits.py init
+python src/unified_limits.py check
+python src/unified_limits.py launch
+```
+
+Initialization sets the 12-hour run deadline. The input check runs before
+launch. Use replay for reproducing the archived table without inference.
+
 #### Check data files
 
 First check the catalog, configuration, spectra, and requested source-bank paths:
