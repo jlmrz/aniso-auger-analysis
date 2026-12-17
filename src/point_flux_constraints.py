@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal
 from time import perf_counter
 from itertools import repeat
 
@@ -27,11 +28,11 @@ OBSERVED_PREPROCESSING = 'galactic_healpix_ring_v1'
 
 def limit_key(row):
     return (str(row['gmf']), str(row['turbulence_seed']), int(row['source_id']),
-            int(row['mc_seed']), float(row['confidence']))
+            int(row['mc_seed']), float(row['confidence']), row['correction'])
 
 
 def read_limits(path):
-    return pd.read_csv(path, dtype={'turbulence_seed': str})
+    return pd.read_csv(path, dtype={'turbulence_seed': str}, float_precision='round_trip')
 
 
 def retry_candidates(table, job):
@@ -117,6 +118,22 @@ def procedure_data(config, job):
     return data
 
 
+def spectrum_path(settings, data):
+    if 'spectrum_files' in settings:
+        return Path(data.data_dir) / settings['spectrum_files'][data.spectrum_scenario]
+    return Path(data.data_dir) / 'ISO/model_spectra' / data.spectrum_scenario / 'iso1.0'
+
+
+def isotropic_flux(path):
+    """Read a configured spectrum using BaseGenerator's energy and flux convention."""
+    table = np.loadtxt(path, ndmin=2)
+    if table.shape[1] not in (57, 74) or not np.isfinite(table).all() or (table[:, 0] <= 0).any():
+        raise ValueError(f'Invalid isotropic spectrum: {path}')
+    nuclei = table[:, 11:67] if table.shape[1] == 74 else table[:, 1:]
+    energy = table[:, 0] / 1e18
+    return nuclei.sum(axis=1) / energy, np.log(energy)
+
+
 def holm(observed, null, names, confidence, plus_one=True):
     """Right-tail Monte Carlo tests, with the full model source family."""
 
@@ -138,22 +155,45 @@ def holm(observed, null, names, confidence, plus_one=True):
     return pd.DataFrame(rows)
 
 
-def search(func, n_events, lower, upper, *, hint=None, initial=None,
-           factor=5.0, margin=0.005, expansion=2.0, record=lambda row: None):
-    """Bracket a decreasing objective, then bisect to adjacent integer counts.
+def thresholds(job, family_size):
+    """The family is fixed by the model, even for a subset of source banks."""
+    for confidence in job['confidences']:
+        # Preserve decimal equality at cutoffs such as 1 - 0.8 = 1/5.
+        alpha = 1 - Decimal(str(confidence))
+        yield confidence, 'individual', float(alpha)
+        if job.get('correction') == 'bonferroni':
+            yield confidence, 'bonferroni', float(alpha / family_size)
 
-    Monotonicity is an assumption, not guaranteed by finite Monte Carlo samples.
-    The returned count is the upper crossing endpoint, matching the notebook.
+
+def search(func, n_events, lower, upper, *, kind=None, accepted_count=None, hint=None, initial=None,
+           factor=5.0, margin=0.005, expansion=2.0, record=lambda row: None):
+    """Bisect a decreasing objective down to adjacent integer counts.
+
+    For minimum use alpha - p_lo, for maximum use p_up - alpha.
+    Both tests exclude equality. With no kind, find the first nonpositive
+    value as in the original general-purpose search.
     """
     lo, cap = math.ceil(n_events * lower), math.floor(n_events * upper)
     if lo >= cap:
         raise ValueError('Search interval must contain at least two integer counts')
     
+    maximum = kind == 'maximum'
+    # A count accepted individually is also accepted after Bonferroni.
+    # Different adaptive starting points must not undo that information.
+    if accepted_count is not None and lo < accepted_count < cap:
+        if maximum:
+            lo = accepted_count
+        else:
+            cap = accepted_count
+
     proposed = max(factor * hint, hint + margin) if hint is not None else initial
 
     hi = cap if proposed is None else min(cap, max(lo + 1, math.ceil(n_events * proposed)))
     initial_hi, origin, expansions = hi, lo, 0
     values = {}
+
+    def crossed(value):
+        return value < 0 if kind == 'minimum' else value <= 0
 
     def evaluate(n, phase):
         if n not in values:
@@ -164,23 +204,39 @@ def search(func, n_events, lower, upper, *, hint=None, initial=None,
             record(dict(n_source=n, f_source=n / n_events, distance=value, phase=phase))
         return values[n]
 
-    if evaluate(lo, 'lower') <= 0:
-        status, count, low, high = ('zero_bound' if lo == 0 else 'below_lower_bound'), lo, lo, lo
-
+    at_lower = crossed(evaluate(lo, 'lower'))
+    # A disjoint allowed region can include 100% after an earlier exclusion.
+    # Keep the initial probe in the trace to detect such returns when visible.
+    if maximum and not crossed(evaluate(hi, 'upper')):
+        # Even if the lower endpoint failed, this probe can start a bracket.
+        at_lower = False
+    if maximum and cap == n_events and not crossed(evaluate(cap, 'full')):
+        status, count, low, high = 'full_bound', cap, cap, cap
+    elif at_lower:
+        if lo > 0:
+            status, count = 'below_lower_bound', None
+        elif maximum:
+            status, count = 'no_crossing_at_zero', None
+        else:
+            status, count = 'zero_bound', lo
+        low = high = lo
     else:
-        while evaluate(hi, 'upper' if expansions == 0 else 'expand') > 0 and hi < cap:
+        while not crossed(evaluate(hi, 'upper' if expansions == 0 else 'expand')) and hi < cap:
             lo, hi = hi, min(cap, max(hi + 1, origin + math.ceil((hi - origin) * expansion)))
             expansions += 1
-        if values[hi] > 0:
-            status, count, low, high = 'above_upper_bound', None, cap, n_events
+        if not crossed(values[hi]):
+            status = 'no_crossing_up_to_cap' if maximum else 'above_upper_bound'
+            if kind == 'minimum' and cap == n_events:
+                status = 'no_accepted_found'
+            count, low, high = None, cap, n_events
         else:
             while hi - lo > 1:
                 mid = (lo + hi) // 2
-                if evaluate(mid, 'bisect') <= 0:
+                if crossed(evaluate(mid, 'bisect')):
                     hi = mid
                 else:
                     lo = mid
-            status, count, low, high = 'ok', hi, lo, hi
+            status, count, low, high = 'ok', lo if maximum else hi, lo, hi
 
     return dict(status=status, n_source=count,
                 f_source=count / n_events if count is not None else np.nan,
@@ -192,8 +248,10 @@ def search(func, n_events, lower, upper, *, hint=None, initial=None,
 
 def summarize(table, coverages, maximum=False):
     rows = []
-    accepted = {'ok'} if maximum else {'ok', 'zero_bound', 'not_significant'}
+    accepted = {'ok', 'full_bound'} if maximum else {'ok', 'zero_bound', 'not_significant'}
     keys = ['gmf', 'source', 'confidence', 'mc_seed']
+    if 'correction' in table:
+        keys.append('correction')
 
     for key, group in table.groupby(keys, sort=False):
         usable = group.status.isin(accepted)
@@ -221,6 +279,7 @@ class Analysis:
         self.names = [s.strip() for s in self.config.data.source_id.split(',')]
         self.n = int(self.config.data.Neecr)
         self.nulls = {}
+        self.score_cache = {}
         if settings.get('retry_failed_bounds_from'):
             previous = Path(settings['retry_failed_bounds_from'])
             self.observed = np.load(previous / 'observed_scores.npy')
@@ -241,6 +300,30 @@ class Analysis:
         from ml_cr_aniso.src.generators import SampleGeneratorKeras
 
         self.Generator = SampleGeneratorKeras
+        if 'spectrum_files' in self.s:
+            # Use the exact file validated during preflight, even with a submodule
+            # configured to read a different spectrum for training.
+            settings = self.s
+
+            class ConfiguredGenerator(SampleGeneratorKeras):
+                def __init__(self, *, args, **kwargs):
+                    self.spectrum = spectrum_path(settings, args)
+                    # The upstream loader reads this catalog synchronously during
+                    # construction. Keep bank selection local to this worker and call.
+                    from ml_cr_aniso.src.generators.utils import source_data
+                    distances = settings.get('source_distances_mpc', {})
+                    previous = {name: source_data[name] for name in kwargs['sources'] if name in distances}
+                    try:
+                        for name, (lon, lat, _) in previous.items():
+                            source_data[name] = [lon, lat, str(float(distances[name]))]
+                        super().__init__(args=args, **kwargs)
+                    finally:
+                        source_data.update(previous)
+
+                def _load_iso_flux(self, data_dir):
+                    return isotropic_flux(self.spectrum)
+
+            self.Generator = ConfiguredGenerator
         tf.keras.utils.set_random_seed(self.s['isotropic_seed'])
 
         self.model = tf.keras.models.load_model(
@@ -340,6 +423,8 @@ class Analysis:
             for seed in dict.fromkeys(map(str, seeds)):
                 for name in dict.fromkeys(names):
                     _, _, distance = get_source_data(name)
+                    if name in self.s.get('source_distances_mpc', {}):
+                        distance = str(float(self.s['source_distances_mpc'][name]))
 
                     path = root / seed / str(data.spectrum_scenario) / (
                         f'src_sample_{name}_D{distance}_Emin{data.Emin}_N{data.Nini}'
@@ -372,6 +457,14 @@ class Analysis:
         if job['kind'] != 'holm':
             if math.ceil(self.n*job['fraction_min']) >= math.floor(self.n*job['fraction_max']):
                 raise ValueError(f'{label}: search interval must contain at least two integer counts')
+            # Archived crossing checks also use this inventory without a search job.
+            if 'confidences' in job:
+                sizes = {'n_isotropic': self.s['n_isotropic'], 'n_source': job['n_source']}
+                for _, correction, alpha in thresholds(job, len(self.names)):
+                    for name, size in sizes.items():
+                        if 1 / (size + 1) > alpha:
+                            LOG.warning('%s: %s too small for any rejection at %s alpha=%g',
+                                        label, name, correction, alpha)
             inventory_job = job
             if retry:
                 inventory_job = dict(job, magnetic_fields=candidates.gmf.unique().tolist(),
@@ -390,7 +483,7 @@ class Analysis:
             if missing:
                 raise FileNotFoundError(f'{label}: missing source banks: {missing}')
 
-        iso_path = Path(data.data_dir) / 'ISO' / 'model_spectra' / data.spectrum_scenario / 'iso1.0'
+        iso_path = spectrum_path(self.s, data)
         if not iso_path.is_file():
             raise FileNotFoundError(iso_path)
         LOG.info('%s: configuration and input-path check complete (no inference)', label)
@@ -417,17 +510,10 @@ class Analysis:
 
         path, null = self.nulls[spectrum]
         (out / 'isotropic_scores.json').write_text(json.dumps(dict(spectrum=spectrum, path=str(path))))
-        tables = {}
 
-        if job['kind'] != 'maximum':
-            if retry:
-                saved = retry['holm']
-                tables = {c: saved.loc[saved.confidence == c].drop(columns='confidence')
-                          for c in job['confidences']}
-            else:
-                tables = {c: holm(self.observed, null, self.names, c, self.s['plus_one_pvalues'])
-                          for c in job['confidences']}
-            
+        if job['kind'] == 'holm':
+            tables = {c: holm(self.observed, null, self.names, c, self.s['plus_one_pvalues'])
+                      for c in job['confidences']}
             save_table(pd.concat([t.assign(confidence=c) for c, t in tables.items()]), out / 'holm_diagnostics.csv')
 
             resolution = [dict(confidence=c, n_isotropic=len(null),
@@ -443,113 +529,107 @@ class Analysis:
 
             LOG.info('%s Holm diagnostics:\n%s', label, pd.concat(tables).to_string(index=False))
 
-        if job['kind'] == 'holm':
-            return
-        
-        self.limits(job, plan, tables, null)
+        else:
+            self.limits(job, plan, null)
 
-    def evaluate_bank(self, job, plan, bank, bank_index, mc, tables, null, previous):
-        """Yield one result at a time, sharing score predictions across confidences."""
+    def evaluate_bank(self, job, plan, bank, bank_index, mc, null, previous):
+        """Reuse both inclusive tail counts for every test on the same maps."""
         out, data, retry = (plan[k] for k in ('out', 'data', 'retry'))
         maximum = job['kind'] == 'maximum'
-        scores_dir = out / 'scores'
-        prefix = f'bank{bank_index}_mc{mc}'
-        retry_keys = retry['keys'] if retry else None
+        source_id = bank['source_id']
+        observed = float(self.observed[source_id])
+        spectrum = str(data.spectrum_scenario)
         context = dict(gmf=bank['gmf'], turbulence_seed=bank['turbulence_seed'],
-                       source_id=bank['source_id'], mc_seed=mc)
-        
+                       source_id=source_id, mc_seed=mc)
+        cache_key = (spectrum, bank['gmf'], str(bank['turbulence_seed']), source_id,
+                     mc, job['n_source'])
         generator = None
-        cache = {0: null[:, bank['source_id']]}
 
-        def scores(n):
+        def tails(n):
             nonlocal generator
+            key = (*cache_key, n) if n else (spectrum, source_id, 0)
+            if key not in self.score_cache:
+                if n == 0:
+                    path = self.nulls[spectrum][0]
+                    values = null[:, source_id]
+                else:
+                    if generator is None:
+                        generator = self.generator(data, job['n_source'], mc, bank['source'],
+                                                   bank['gmf'], bank['turbulence_seed'])
+                    generator.sampler = repeat((n, self.n - n))
+                    path = out / 'scores' / f'bank{bank_index}_mc{mc}_n{n}.npy'
+                    start = perf_counter()
+                    values = self.predict(generator, job['n_source'], path, source_id)
+                    append_record(out / 'score_cache_log.jsonl', dict(
+                        **context, n_source=n, n_maps=len(values), file=str(path),
+                        seconds=perf_counter() - start))
 
-            if n in cache:
-                return cache[n]
-            
-            path = scores_dir / f'{prefix}_n{n}.npy'
+                # Keep the full predictions on disk, without keeping a file
+                # descriptor or a memory mapping open for every search point.
+                self.score_cache[key] = dict(
+                    score_file=str(path), n_scores=len(values),
+                    hits_lower=int(np.count_nonzero(values >= observed)),
+                    hits_upper=int(np.count_nonzero(values <= observed)))
+            return self.score_cache[key]
 
-            if generator is None:
-                generator = self.generator(data, job['n_source'], mc, bank['source'],
-                                           bank['gmf'], bank['turbulence_seed'])
-                
-            generator.sampler = repeat((n, self.n - n))
-            start = perf_counter()
-            cache[n] = self.predict(generator, job['n_source'], path, bank['source_id'])
+        def pvalue(n):
+            point = tails(n)
+            hits = point['hits_upper' if maximum else 'hits_lower']
+            return (hits + 1) / (point['n_scores'] + 1)
 
-            append_record(out / 'score_cache_log.jsonl', dict(**context, n_source=n,
-                          n_maps=len(cache[n]), file=str(path), seconds=perf_counter()-start))
-            
-            return cache[n]
-
-        for confidence in job['confidences']:
-            result_key = limit_key(dict(**context, confidence=confidence))
-            if retry_keys is not None and result_key not in retry_keys:
+        individual_counts = {}
+        for confidence, correction, alpha in thresholds(job, len(self.names)):
+            test = dict(**context, confidence=confidence, correction=correction, alpha=alpha)
+            if retry and limit_key(test) not in retry['keys']:
                 continue
-            test = None if maximum else tables[confidence].loc[bank['source_id']]
-            q = 1-confidence if maximum else 1-float(test.critical_alpha)
-            row = dict(**bank, mc_seed=mc, confidence=confidence, quantile=q,
-                       spectrum_scenario=str(data.spectrum_scenario), status='missing_sample',
-                       n_source=np.nan, f_source=np.nan, trace_nonmonotone=False,
-                       observed_score=float(self.observed[bank['source_id']]), expected_tail_count=np.nan)
-            
-            if not maximum:
-                row.update(pvalue=float(test.pvalue), reject=bool(test.reject),
-                           holm_divisor=int(test.holm_divisor))
-                
-            key = (bank['gmf'], bank['source_id'], mc, confidence)
+
+            key = (bank['gmf'], source_id, mc, confidence, correction)
             prior = previous.get(key) if job['adaptive'] else None
-            row['hint_turbulence_seed'] = prior[0] if prior else None
 
-            if bank['available'] and (maximum or test.reject):
-                def record(point):
-                    append_record(out / 'search_traces.jsonl', dict(**context, confidence=confidence, **point))
+            def record(point):
+                n = point['n_source']
+                p = pvalue(n)
+                append_record(out / 'search_traces.jsonl', dict(
+                    **test, **point, **tails(n), pvalue=p, accepted=p > alpha))
 
-                result = search(lambda n: row['observed_score'] - np.quantile(scores(n), q),
-                                self.n, job['fraction_min'], job['fraction_max'],
-                                hint=prior[1] if prior else None, initial=job.get('initial_upper'),
-                                factor=job['warm_factor'], margin=job['warm_margin'],
-                                expansion=job['expansion_factor'], record=record)
-                
-                row.update(result)
+            def objective(n):
+                p = pvalue(n)
+                return p - alpha if maximum else alpha - p
 
-                if maximum:
-                    row['status'] = {'zero_bound': 'no_crossing_at_zero',
-                                     'above_upper_bound': 'no_crossing_up_to_cap'}.get(row['status'], row['status'])
-                    
-                    if row['status'] == 'no_crossing_at_zero':
-                        row.update(n_source=np.nan, f_source=np.nan)
-
-                if row['status'] in {'ok', 'zero_bound'}:
-                    previous[key] = (bank['turbulence_seed'], row['f_source'])
-                    values = scores(int(row['n_source']))
-                    row.update(simulated_quantile=float(np.quantile(values, q)), n_scores=len(values),
-                               expected_tail_count=len(values)*min(q, 1-q))
-                    
-                    if row['expected_tail_count'] < self.s['min_tail_count']:
-                        LOG.warning('Few expected tail samples: %s, %s', context, row['expected_tail_count'])
-
-                if row['trace_nonmonotone']:
-                    LOG.warning('Nonmonotone search trace: %s, confidence=%s', context, confidence)
-
-            elif bank['available']:
-                row.update(status='not_significant', n_source=0, f_source=0.0)
-
+            result = search(objective, self.n, job['fraction_min'], job['fraction_max'],
+                            kind=job['kind'], hint=prior[1] if prior else None,
+                            accepted_count=individual_counts.get(confidence),
+                            initial=job.get('initial_upper'), factor=job['warm_factor'],
+                            margin=job['warm_margin'], expansion=job['expansion_factor'],
+                            record=record)
+            row = dict(bank, **test, **result, spectrum_scenario=spectrum,
+                       observed_score=observed, quantile=alpha if maximum else 1 - alpha,
+                       hint_turbulence_seed=prior[0] if prior else None,
+                       pvalue=np.nan, n_scores=np.nan, expected_tail_count=np.nan)
+            n = result['n_source']
+            if n is not None:
+                if correction == 'individual':
+                    individual_counts[confidence] = n
+                previous[key] = (bank['turbulence_seed'], row['f_source'])
+                row.update(tails(n), pvalue=pvalue(n), expected_tail_count=tails(n)['n_scores'] * alpha)
+                if row['expected_tail_count'] < self.s['min_tail_count']:
+                    LOG.warning('Few expected tail samples: %s, %s', test, row['expected_tail_count'])
+            if row['trace_nonmonotone']:
+                LOG.warning('Nonmonotone search trace: %s', test)
             yield row
 
-    def limits(self, job, plan, tables, null):
+    def limits(self, job, plan, null):
         """Checkpoint fresh results or replace only the planned retry rows."""
         out, banks, retry = (plan[k] for k in ('out', 'banks', 'retry'))
         (out / 'scores').mkdir()
         rows = [dict(row) for row in retry['rows']] if retry else []
         previous, retried = {}, []
-        tables = {c: t.set_index('source_id') for c, t in tables.items()}
         if retry:
             save_table(rows, out / 'limits.csv')
 
         for bank_index, bank in enumerate(banks.to_dict('records')):
             for mc in job['mc_seeds']:
-                for row in self.evaluate_bank(job, plan, bank, bank_index, mc, tables, null, previous):
+                for row in self.evaluate_bank(job, plan, bank, bank_index, mc, null, previous):
                     if retry:
                         index = retry['row_indices'][limit_key(row)]
                         row['retry_previous_status'] = rows[index]['status']
@@ -598,6 +678,10 @@ def prepare_retry(settings):
         if settings[key] != old[key]:
             raise ValueError(f'Retry must preserve {key}; use a fresh run to change the experiment')
 
+    for key in ('spectrum_files', 'source_distances_mpc'):
+        if settings.get(key) != old.get(key):
+            raise ValueError(f'Retry must preserve {key}')
+
     if Path(settings['observed_path']).name != Path(old['observed_path']).name:
         raise ValueError('Retry must use the same observed catalog')
 
@@ -621,6 +705,8 @@ def prepare_retry(settings):
             continue
 
         original = read_limits(source / 'limits.csv')
+        if 'correction' not in original:
+            raise ValueError(f'{label}: legacy quantile limits require a fresh rank-test run')
         candidates = retry_candidates(original, job)
 
         if candidates.empty:
@@ -628,7 +714,7 @@ def prepare_retry(settings):
 
         prior = old['procedures'][label]
 
-        for key in ('kind', 'n_source', 'spectrum_scenario'):
+        for key in ('kind', 'n_source', 'spectrum_scenario', 'correction'):
             if job.get(key) != prior.get(key):
                 raise ValueError(f'{label}: retry must preserve {key}')
 
@@ -662,18 +748,10 @@ def prepare_retry(settings):
         if not null_path.is_file():
             raise FileNotFoundError(null_path)
 
-        diagnostics = None
-        if job['kind'] == 'minimum':
-            diagnostics = pd.read_csv(source / 'holm_diagnostics.csv')
-            needed = set(candidates.confidence)
-
-            if not needed.issubset(set(diagnostics.confidence)):
-                raise ValueError(f'{label}: missing saved Holm confidence levels')
-
         selected[label] = dict(job, retry_from=str(source))
         plans[label] = dict(directory=source, rows=rows, row_indices=row_indices,
                             candidates=candidates, keys={limit_key(row) for row in candidates.to_dict('records')},
-                            null_path=null_path, holm=diagnostics)
+                            null_path=null_path)
 
     if not selected:
         raise ValueError('No search-bound failures match the enabled procedures and selectors')
@@ -718,6 +796,8 @@ def prepare_settings(config):
         job['confidences'] = list(dict.fromkeys(job['confidences']))
 
         if job['kind'] != 'holm':
+            if job.setdefault('correction', 'bonferroni') not in ('individual', 'bonferroni'):
+                raise ValueError(f'{name}: correction must be individual or bonferroni')
             if type(job['n_source']) is not int or job['n_source'] <= 0:
                 raise ValueError(f'{name}: n_source (number of simulated maps) must be a positive integer')
             if not job['mc_seeds']:
@@ -742,6 +822,11 @@ def prepare_settings(config):
 
 @hydra.main(version_base=None, config_path='../config', config_name='point_flux_constraints')
 def main(config: DictConfig):
+    run_analysis(config)
+
+
+def run_analysis(config: DictConfig):
+    """Run a resolved evaluation in this process, redirecting output to its log."""
     sys.path.insert(0, str(ROOT))
 
     settings = prepare_settings(config)
@@ -756,6 +841,7 @@ def main(config: DictConfig):
     out.mkdir(parents=True)  # Refuse to overwrite any existing run.
     settings['run_stamp'] = stamp
 
+    print(f'Results: {out}', flush=True)
     redirect_output(out / 'run.log')
     OmegaConf.save(OmegaConf.create(settings), out / 'settings.yaml')
 
